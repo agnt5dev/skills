@@ -34,8 +34,11 @@ module <template-name>
 
 go 1.26.5
 
-require github.com/agnt5dev/sdk-go v0.11.0
+require github.com/agnt5dev/sdk-go v0.12.1
 ```
+
+v0.12.0 removed `agnt5.Task`/`TaskWithKey`; every step is `agnt5.Step`/`StepWithKey` with a
+`func(*agnt5.Context) (T, error)` closure ([workflows/go.md](../workflows/go.md)).
 
 Run `go mod tidy` after writing the code (fills `go.sum` and indirect requirements), then
 `go build ./...`. Keep the `go` directive ≤ 1.26.8 — the managed worker image is go1.26.8.
@@ -184,8 +187,9 @@ func MyStage(ctx *agnt5.Context, in MyStageInput) (string, error) {
 }
 ```
 
-Same signature serves `RegisterFunction` and `agnt5.Task`. Retries/backoff live on the
-registration; there is no timeout option (use `context.WithTimeout`). Streaming: `ctx.Output`.
+Register it with `RegisterFunction` and call it from a workflow inside `agnt5.Step`, using the
+same name for both: the step then retries with the registration's `WithRetry`/`WithBackoff`.
+There is no timeout option (use `context.WithTimeout`). Streaming: `ctx.Output`.
 
 ## Workflows (`workflows.go`)
 
@@ -200,12 +204,15 @@ type MyWorkflowOutput struct {
 }
 
 func MyWorkflow(ctx *agnt5.Context, in MyWorkflowInput) (MyWorkflowOutput, error) {
-    stage1, err := agnt5.Task(ctx, "stage1", MyStageInput{Text: in.Message}, MyStage) // checkpointed, Function node
+    // Step named after the registered function "my_stage": checkpointed, and retried with its policy.
+    stage1, err := agnt5.Step(ctx, "my_stage", func(sc *agnt5.Context) (string, error) {
+        return MyStage(sc, MyStageInput{Text: in.Message})
+    })
     if err != nil {
         return MyWorkflowOutput{}, err
     }
-    stage2, err := agnt5.Step(ctx, "stage2", func(context.Context) (string, error) {  // checkpointed closure
-        res, err := OtherAgent.Run(ctx, agnt5.AgentInput{Message: stage1})
+    stage2, err := agnt5.Step(ctx, "stage2", func(sc *agnt5.Context) (string, error) { // checkpointed closure
+        res, err := OtherAgent.Run(sc, agnt5.AgentInput{Message: stage1})
         if err != nil {
             return "", err
         }
@@ -232,7 +239,9 @@ for i, item := range items {
         defer wg.Done()
         sem <- struct{}{}
         defer func() { <-sem }()
-        out[i], errs[i] = agnt5.TaskWithKey(ctx, "summarize", item.ID, SummarizeInput{Item: item}, Summarize)
+        out[i], errs[i] = agnt5.StepWithKey(ctx, "summarize", item.ID, func(sc *agnt5.Context) (Summary, error) {
+            return Summarize(sc, SummarizeInput{Item: item})
+        })
     }(i, item)
 }
 wg.Wait()
@@ -262,7 +271,7 @@ every other provider sends the string verbatim, so `"openai/gpt-6-luna"` is a 40
 
 Warnings:
 
-- Default to `gpt-6-luna` (sdk-go v0.11.0+, as pinned above; tool-using agents work). Leave
+- Default to `gpt-6-luna` (sdk-go v0.11.0+; v0.12.1 is pinned above; tool-using agents work). Leave
   `Temperature` unset. On an existing v0.10.3 project tool-using gpt-6 agents fail with 400 —
   upgrade, or use `gpt-4.1-mini` there.
 - The Anthropic provider always sends `max_tokens: 1024` unless a `GenerateRequest` sets

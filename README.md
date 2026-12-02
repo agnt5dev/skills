@@ -1,7 +1,7 @@
 # skills
 
 An [Agent Skill](https://agentskills.io) for AI coding agents working with [AGNT5](https://agnt5.com).
-Written against AGNT5 Python SDK **0.13.6**, TypeScript `@agnt5/sdk` **0.10.5**, Go `sdk-go` **v0.10.3** and the September 2026 CLI.
+Written against AGNT5 Python SDK **0.13.6**, TypeScript `@agnt5/sdk` **0.10.5**, Go `sdk-go` **v0.12.1** and the September 2026 CLI.
 
 Everything ships as **one skill, `agnt5`**. Its [`SKILL.md`](agnt5/SKILL.md) is a short router;
 the agent opens only the reference it needs for the task at hand.

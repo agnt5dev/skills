@@ -136,8 +136,8 @@ func publishSignup(ctx context.Context, userID string) (map[string]any, error) {
 
 ## Idempotent delivery
 
-Delivery is at-least-once exactly as in overview.md. Put every side effect in `agnt5.Task`/
-`agnt5.Step` and key external calls off `EventType` + `IdempotencyKey` (or an ID in the body).
+Delivery is at-least-once exactly as in overview.md. Put every side effect in `agnt5.Step`/
+`StepWithKey` and key external calls off `EventType` + `IdempotencyKey` (or an ID in the body).
 Slack retries are never deduped, so a Slack-triggered workflow must dedupe itself (e.g. a
 `ctx.State().Scope(agnt5.StateScopeGlobal, "slack-events")` check inside a step).
 

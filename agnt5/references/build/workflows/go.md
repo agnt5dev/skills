@@ -1,7 +1,12 @@
 # Go workflows and functions
 
-Verified against `github.com/agnt5dev/sdk-go` **v0.10.3** (SDK source, not the product docs —
+Verified against `github.com/agnt5dev/sdk-go` **v0.12.1** (SDK source, not the product docs —
 the docs understate Go in places). Import path: `github.com/agnt5dev/sdk-go/agnt5`.
+
+> **v0.12.0 removed `agnt5.Task` and `agnt5.TaskWithKey`.** Code that uses them no longer
+> compiles. Rewrite `agnt5.Task(ctx, "charge", in, Charge)` as
+> `agnt5.Step(ctx, "charge", func(ctx *agnt5.Context) (Receipt, error) { return Charge(ctx, in) })`,
+> and change any `Step` closure that takes `context.Context` to take `*agnt5.Context`.
 
 ## Concept map
 
@@ -9,7 +14,7 @@ the docs understate Go in places). Import path: `github.com/agnt5dev/sdk-go/agnt
 |---|---|
 | `@workflow` / `@function` | `agnt5.RegisterWorkflow(worker, name, handler, opts...)` / `agnt5.RegisterFunction(...)` — explicit, each returns `error` |
 | `ctx: WorkflowContext` / `FunctionContext` | `ctx *agnt5.Context` (one type for every component; it is also a `context.Context`) |
-| `await ctx.step(fn, *args, key=...)` | `agnt5.Task(ctx, name, input, fn)` / `agnt5.TaskWithKey(ctx, name, key, input, fn)`; for closures `agnt5.Step` / `agnt5.StepWithKey` |
+| `await ctx.step(fn, *args, key=...)` | `agnt5.Step(ctx, name, func(ctx *agnt5.Context) (T, error) { return fn(ctx, in) })` / `agnt5.StepWithKey(ctx, name, key, func...)` |
 | `ctx.run(fn, ...)`, `ctx.task()` | none |
 | `ctx.parallel / gather / batch / map` | none — goroutines + `sync.WaitGroup` + keyed steps (recipe below) |
 | `await ctx.sleep(seconds, name=...)` | `ctx.Sleep(d, agnt5.WithSleepKey(name)) error` — **return its error** |
@@ -35,11 +40,15 @@ type OnboardingOutput struct {
 }
 
 func OnboardingWorkflow(ctx *agnt5.Context, in OnboardingInput) (OnboardingOutput, error) {
-    account, err := agnt5.Task(ctx, "create_account", CreateAccountInput{Email: in.UserEmail}, CreateAccount)
+    account, err := agnt5.Step(ctx, "create_account", func(ctx *agnt5.Context) (Account, error) {
+        return CreateAccount(ctx, CreateAccountInput{Email: in.UserEmail})
+    })
     if err != nil {
         return OnboardingOutput{}, err
     }
-    if _, err := agnt5.Task(ctx, "send_welcome_email", SendEmailInput{To: in.UserEmail}, SendEmail); err != nil {
+    if _, err := agnt5.Step(ctx, "send_email", func(ctx *agnt5.Context) (bool, error) {
+        return SendEmail(ctx, SendEmailInput{To: in.UserEmail})
+    }); err != nil {
         return OnboardingOutput{}, err
     }
     return OnboardingOutput{Status: "done", AccountID: account.ID}, nil
@@ -66,28 +75,35 @@ is the untyped escape hatch.
 ## Steps: the unit of durable work
 
 ```go
-// Task: checkpoint + a Function node in Studio. fn has the RegisterFunction handler shape,
-// so the same Go function can be registered standalone and used as a step.
-ids, err := agnt5.Task(ctx, "fetch_top_ids", FetchTopIDsInput{Limit: 5}, FetchTopIDsFunction)
-
-// Step: checkpoint around a closure. T must survive a JSON round trip.
-stories, err := agnt5.Step(ctx, "fetch_stories", func(c context.Context) ([]Story, error) {
-    return fetchAllStories(c, ids)
+// Step: checkpoint around a closure. To run a registered function handler as a step, call it
+// from the closure; the same Go function can still be registered standalone.
+ids, err := agnt5.Step(ctx, "fetch_top_ids", func(ctx *agnt5.Context) ([]int, error) {
+    return FetchTopIDsFunction(ctx, FetchTopIDsInput{Limit: 5})
 })
 
-// Keyed variants for loops, branches and goroutines: key = stable per-item identity.
-summary, err := agnt5.TaskWithKey(ctx, "summarize", strconv.Itoa(story.ID),
-    SummarizeInput{Story: story}, SummarizeFunction)
-score, err := agnt5.StepWithKey(ctx, "score", item.ID, func(sc *agnt5.Context) (Score, error) {
-    return scoreItem(sc, item)
+// Any closure works; T must survive a JSON round trip.
+stories, err := agnt5.Step(ctx, "fetch_stories", func(sc *agnt5.Context) ([]Story, error) {
+    return fetchAllStories(sc, ids)
 })
+
+// Keyed variant for loops, branches and goroutines: key = stable per-item identity.
+summary, err := agnt5.StepWithKey(ctx, "summarize", strconv.Itoa(story.ID),
+    func(sc *agnt5.Context) (SummarizedStory, error) {
+        return SummarizeFunction(sc, SummarizeInput{Story: story})
+    })
 ```
 
 | Call | Checkpointed | Notes |
 |---|---|---|
-| `agnt5.Task` / `TaskWithKey` | yes | emits `function.started/completed`, renders as its own Function node |
-| `agnt5.Step` / `StepWithKey` | yes | anonymous step |
+| `agnt5.Step` / `StepWithKey` | yes | a `workflow.step.<name>` span; retries with the policy of the registered function of the same name (below) |
 | `fn(ctx, in)` called directly | no | re-runs on every replay — the same mistake overview.md warns about |
+
+**Retries inside a workflow.** Since v0.12.0, a `Step` named after a function registered with
+`WithRetry`/`WithBackoff` retries its closure with that policy. Register the function under the
+same name you give the step (`RegisterFunction(worker, "send_email", SendEmail, WithRetry(...))`
+and `Step(ctx, "send_email", ...)`). A step whose name matches no registered function runs once.
+A retried attempt re-runs the whole closure, including unkeyed nested steps, so key nested work
+that must not run twice.
 
 - Without a key, the checkpoint key is the step name plus a call-order ordinal. Any loop,
   branch, goroutine or reorderable call needs `*WithKey` with a key that is unique per item and
@@ -95,21 +111,21 @@ score, err := agnt5.StepWithKey(ctx, "score", item.ID, func(sc *agnt5.Context) (
   semantics returns `agnt5.ErrNondeterministicReplay`.
 - Step results are serialized to the checkpoint: use exported fields with `json` tags.
   Unexported fields encode as `{}` and come back zero on replay.
-- `Step` hands the closure a `context.Context`; under the durable runtime that value is a
-  step-scoped `*agnt5.Context` (assert `c.(*agnt5.Context)` for `Logger`/`State`).
-  `StepWithKey` and `Task` hand you `*agnt5.Context` directly. The shipped templates keep
-  using the outer `ctx` inside `Step` closures (for agent runs); that works too.
-- Signatures: `Step[T](ctx, name string, fn func(context.Context) (T, error))`,
-  `StepWithKey[T](ctx, name, key string, fn func(*agnt5.Context) (T, error))`,
-  `Task[In, Out](ctx, name string, input In, fn func(*agnt5.Context, In) (Out, error))`,
-  `TaskWithKey[In, Out](ctx, name, key string, input In, fn ...)`.
+- Both `Step` and `StepWithKey` hand the closure a step-scoped `*agnt5.Context` (it is still a
+  `context.Context`). Use the closure's context, not the outer `ctx`, for nested work such as
+  agent runs, so it is recorded under the step.
+- Signatures: `Step[T](ctx *agnt5.Context, name string, fn func(*agnt5.Context) (T, error))`,
+  `StepWithKey[T](ctx *agnt5.Context, name, key string, fn func(*agnt5.Context) (T, error))`.
+- `agnt5.NewStep(name, handler)` + `DeclaredStep.Execute(ctx, input, key)` (v0.11.0+) declare a
+  typed step once and run it with an explicit key; use it when the same step runs from many
+  places.
 
 ## Running in parallel
 
 There is no `ctx.parallel/gather/batch/map`. Two recipes:
 
 **Per-item durable (preferred for 10+ items or expensive items).** Keyed steps are the SDK's
-fan-out primitive (`StepWithKey`/`TaskWithKey` doc comments, CHANGELOG 0.6.0); run them from
+fan-out primitive (`StepWithKey` doc comment, CHANGELOG 0.6.0); run them from
 goroutines with your own semaphore:
 
 ```go
@@ -124,8 +140,10 @@ func summarizeAll(ctx *agnt5.Context, stories []Story) ([]SummarizedStory, error
             defer wg.Done()
             sem <- struct{}{}
             defer func() { <-sem }()
-            out[i], errs[i] = agnt5.TaskWithKey(ctx, "summarize", strconv.Itoa(story.ID),
-                SummarizeInput{Story: story}, SummarizeFunction)
+            out[i], errs[i] = agnt5.StepWithKey(ctx, "summarize", strconv.Itoa(story.ID),
+                func(sc *agnt5.Context) (SummarizedStory, error) {
+                    return SummarizeFunction(sc, SummarizeInput{Story: story})
+                })
         }(i, story)
     }
     wg.Wait()
@@ -194,14 +212,15 @@ so agent text is not streamed token by token.
 ## Not available in Go
 
 `ctx.parallel/gather/batch/map`, `ctx.run`, `timeout_ms`, `chat=True`, sync-function
-thread-pool wrapping, `ctx._is_replay`, `ctx.user.state` helper (use `Scope`), per-step retry
-options, `Worker(auto_register=True)`.
+thread-pool wrapping, `ctx._is_replay`, `ctx.user.state` helper (use `Scope`), retry options
+on the step call itself (a step reuses the policy of the registered function with its name),
+`Worker(auto_register=True)`.
 
 ## Go pitfalls for this guide
 
-- `WithRetry` is registration metadata used when the runtime invokes the component. In Python and
-  TypeScript retries are not applied to a function called inside a workflow step;
-  the Go step-level behaviour was not tested — retry inside the step body if it matters.
+- A step only retries when its name matches a function registered with `WithRetry`. Name the
+  step after the registered function; otherwise the first error fails the step. (Before
+  v0.12.0 the policy was ignored inside workflows.)
 - No timeout option: wrap external calls with `context.WithTimeout(ctx, d)`; the run's own
   deadline still applies through `ctx.Done()`.
 - Unkeyed steps inside goroutines or `if` branches match the wrong checkpoint on replay. Use

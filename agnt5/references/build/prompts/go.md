@@ -32,7 +32,9 @@ func DraftReply(ctx *agnt5.Context, in DraftInput) (string, error) {
 }
 
 // inside a workflow: checkpoint the call so replay reuses it
-reply, err := agnt5.Task(ctx, "draft_reply", DraftInput{...}, DraftReply)
+reply, err := agnt5.Step(ctx, "draft_reply", func(sc *agnt5.Context) (string, error) {
+    return DraftReply(sc, DraftInput{...})
+})
 ```
 
 `ctx.Generate(model, req) (agnt5.GenerateResponse, error)` records the call as an lm span /

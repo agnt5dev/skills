@@ -8,7 +8,11 @@ install/auth (step 0 of overview.md) is language-independent.
 - `go version` ≥ the `go` directive in `go.mod`. The SDK's own `go.mod` says `go 1.26.5`; the
   managed worker image runs **go1.26.8 linux/amd64**, so keep your directive ≤ `1.26.8`
   (`go 1.26.5` as the templates do) or the deploy build fails.
-- New projects pin `github.com/agnt5dev/sdk-go v0.11.0` ([ai-templates/go.md](../../build/ai-templates/go.md)).
+- New projects pin `github.com/agnt5dev/sdk-go v0.12.1` ([ai-templates/go.md](../../build/ai-templates/go.md)).
+  Projects created from a template may pin an older version; upgrade with
+  `go get github.com/agnt5dev/sdk-go@latest && go mod tidy`, then `go build ./...`. Templates
+  written before v0.12.0 use `agnt5.Task`, which no longer exists: rewrite each call as an
+  `agnt5.Step` closure ([workflows/go.md](../../build/workflows/go.md)).
 
 ## 1. Create or link (Go)
 

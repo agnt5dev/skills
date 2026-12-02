@@ -25,7 +25,9 @@ handler re-runs from the top and the same call returns the saved answer with a `
 
 ```go
 func ReviewWorkflow(ctx *agnt5.Context, in ReviewInput) (ReviewOutput, error) {
-    draft, err := agnt5.Task(ctx, "generate_draft", DraftInput{Topic: in.Topic}, GenerateDraft) // checkpointed
+    draft, err := agnt5.Step(ctx, "generate_draft", func(sc *agnt5.Context) (string, error) { // checkpointed
+        return GenerateDraft(sc, DraftInput{Topic: in.Topic})
+    })
     if err != nil {
         return ReviewOutput{}, err
     }
@@ -101,7 +103,7 @@ func selectedValues(answer string) []string {
 ## Replay safety
 
 Same rule as Python: **checkpoint side effects, never guard the pause.** Everything above the
-pause runs again on resume; `agnt5.Task`/`agnt5.Step` results are carried across the pause in
+pause runs again on resume; `agnt5.Step`/`StepWithKey` results are carried across the pause in
 the checkpoint metadata and return immediately, bare statements re-run. There is no
 `_is_replay` flag in Go, so a bare `sendEmail(...)` before a pause sends twice — wrap it.
 `ctx.Logger()` lines before a pause duplicate on resume; that is noise, not a bug.
